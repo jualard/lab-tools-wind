@@ -12,7 +12,7 @@ safe cache cleanup, startup/power audit, network/print tools, profile sizes, hea
 Modules:
   0. Inicio        (1-click quick diagnostics: Host, CPU, RAM, Drives, IP/DNS + HTML/TXT report export)
   1. AppVault      (Scan installed apps via Winget, backup .appvault manifest, restore)
-  2. DiskRescue    (Physical/logical drive scan, SMART/health, fault-tolerant rescue copy, ACL repair, C:\ guard)
+  2. DiskRescue    (Physical/logical drive scan, SMART/health, fault-tolerant rescue copy, ACL repair, C:\\ guard)
   3. NetBackup     (Adapter IP/DNS/Gateway scan, export .bat script, flush DNS, apply DNS + DNS/ping, Spooler, IP/Winsock reset)
   4. Organizador   (Category/date sort, SHA-256 duplicate finder, empty folder cleanup, Undo, Dry-Run)
   5. Soporte TI    (CPU/RAM monitor, CSV inventory export, printers list, ping test, Winget upgrade check + AppData sizes, uptime/Defender/Firewall)
@@ -30,8 +30,11 @@ import platform
 import shutil
 import subprocess
 import sys
+import json
 import threading
 import tkinter as tk
+import urllib.request
+import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -60,10 +63,44 @@ except Exception:
 # ==============================================================================
 APP_AUTHOR = "jualar"
 APP_NAME = "LabToolsWind"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 APP_USER_MODEL_ID = "jualar.LabToolsWind.AllInOne.2"
 GITHUB_URL = "https://github.com/jualard"
 SOCIAL_URL = "https://links.jualard.workers.dev/"
+GITHUB_REPO = "jualard/lab-tools-wind"
+RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+
+def _parse_version(v: str) -> tuple[int, ...]:
+    cleaned = v.strip().lstrip("vV")
+    parts = []
+    for p in cleaned.split("."):
+        digits = "".join(ch for ch in p if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+def check_github_update(current_version: str, timeout: int = 5) -> tuple[str, str, str, str] | None:
+    """Retorna (nueva_version, html_url, exe_download_url, exe_name) si hay un Release más nuevo en GitHub."""
+    req = urllib.request.Request(
+        RELEASES_API_URL,
+        headers={"User-Agent": f"LabToolsWind/{current_version}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        latest_tag = str(data.get("tag_name", "")).strip()
+        html_url = str(data.get("html_url", f"https://github.com/{GITHUB_REPO}/releases/latest"))
+        exe_url, exe_name = "", ""
+        for asset in data.get("assets", []):
+            name = str(asset.get("name", ""))
+            if name.lower().endswith(".exe"):
+                exe_url = str(asset.get("browser_download_url", ""))
+                exe_name = name
+                break
+        if latest_tag and _parse_version(latest_tag) > _parse_version(current_version):
+            return latest_tag, html_url, exe_url, exe_name
+    except Exception:
+        return None
+    return None
 
 THEME = {
     "bg_root": "#0b1120",
@@ -92,6 +129,7 @@ MODULE_ACCENTS = {
     "soporteti": "#14b8a6",
     "winoptimizer": "#3b82f6",
     "integridad": "#ef4444",
+    "drivers": "#06b6d4",
 }
 
 PROTECTED_APPX_PREFIXES = (
@@ -143,6 +181,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "nav.soporteti": "Soporte TI",
         "nav.winoptimizer": "WinOptimizer",
         "nav.integridad": "Integridad OS",
+        "nav.drivers": "Drivers",
         "nav.dashboard_tip": "Resumen del equipo, diagnóstico rápido en 1 clic y reporte global",
         "nav.appvault_tip": "Inventario, respaldo .appvault y restauración de apps",
         "nav.diskrescue_tip": "Unidades, SMART, rescate de archivos y permisos ACL",
@@ -151,6 +190,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "nav.soporteti_tip": "Monitor CPU/RAM, CSV, impresoras, Winget, AppData y Defender/Firewall",
         "nav.winoptimizer_tip": "Appx protegidos, cachés, logs, inicio, planes de energía y BCD",
         "nav.integridad_tip": "DISM CheckHealth/RestoreHealth, SFC /scannow y CHKDSK C: /scan",
+        "nav.drivers_tip": "Inventario de drivers, dispositivos con error y respaldo pnputil",
     },
     "EN": {
         "shell.ready": "Ready.",
@@ -184,6 +224,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "nav.soporteti": "TI Support",
         "nav.winoptimizer": "WinOptimizer",
         "nav.integridad": "OS Integrity",
+        "nav.drivers": "Drivers",
         "nav.dashboard_tip": "System overview, 1-click quick diagnostics and global report",
         "nav.appvault_tip": "Inventory, .appvault backup and app restore",
         "nav.diskrescue_tip": "Drives, SMART, file rescue copy and ACL permissions",
@@ -192,6 +233,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "nav.soporteti_tip": "CPU/RAM monitor, CSV, printers, Winget, AppData and Defender/Firewall",
         "nav.winoptimizer_tip": "Protected Appx, caches, logs, startup, power plans and BCD",
         "nav.integridad_tip": "DISM CheckHealth/RestoreHealth, SFC /scannow and CHKDSK C: /scan",
+        "nav.drivers_tip": "Driver inventory, device errors and pnputil backup",
     },
 }
 
@@ -231,15 +273,47 @@ def relaunch_as_admin() -> bool:
     return rc > 32
 
 
-def run_hidden(cmd: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
-    kwargs: dict = {"capture_output": True, "text": True, "timeout": timeout, "errors": "replace"}
+def get_oem_encoding() -> str:
+    if os.name == "nt":
+        try:
+            cp = int(ctypes.windll.kernel32.GetOEMCP())
+            if cp > 0:
+                return f"cp{cp}"
+        except Exception:
+            pass
+    return "cp850"
+
+
+def _decode_cmd_bytes(raw: bytes | None, preferred: str | None = None) -> str:
+    if not raw:
+        return ""
+    candidates = []
+    if preferred:
+        candidates.append(preferred)
+    else:
+        candidates.extend(["utf-8", get_oem_encoding(), "cp1252"])
+    for enc in candidates:
+        try:
+            text = raw.decode(enc)
+            if "\ufffd" not in text:
+                return text
+        except Exception:
+            continue
+    return raw.decode(candidates[0], errors="replace")
+
+
+def run_hidden(cmd: list[str], timeout: int = 120, encoding: str | None = None) -> subprocess.CompletedProcess:
+    kwargs: dict = {"capture_output": True, "timeout": timeout}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         si = subprocess.STARTUPINFO()
         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         si.wShowWindow = subprocess.SW_HIDE
         kwargs["startupinfo"] = si
-    return subprocess.run(cmd, **kwargs)
+    cp = subprocess.run(cmd, **kwargs)
+    stdout_txt = _decode_cmd_bytes(cp.stdout, encoding)
+    stderr_txt = _decode_cmd_bytes(cp.stderr, encoding)
+    return subprocess.CompletedProcess(cp.args, cp.returncode, stdout_txt, stderr_txt)
 
 
 def run_powershell(script: str, timeout: int = 120) -> subprocess.CompletedProcess:
@@ -400,6 +474,7 @@ class TaskRunner:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
+                    encoding="utf-8",
                     errors="replace",
                     creationflags=flags,
                 )
@@ -493,6 +568,12 @@ class BaseModuleView(ctk.CTkFrame):
             self.txt_log.see("end")
 
         self.after(0, _append)
+
+    def log_section(self, title: str):
+        line = "─" * 68
+        self.log(line)
+        self.log(f"■ {title}")
+        self.log(line)
 
     def clear_log(self):
         self.txt_log.delete("1.0", "end")
@@ -617,7 +698,7 @@ class DashboardView(BaseModuleView):
         self.app.runner.run("Leyendo unidades...", _work, lambda res, err: [self.log(x) for x in (res or [])])
 
     def show_ip(self):
-        self.app.runner.run("Consultando ipconfig...", lambda _c: run_hidden(["ipconfig"], timeout=30).stdout.strip(), lambda res, err: self.log(str(res or err)))
+        self.app.runner.run("Consultando ipconfig...", lambda _c: run_hidden(["ipconfig"], timeout=30, encoding=get_oem_encoding()).stdout.strip(), lambda res, err: self.log(str(res or err)))
 
 
 # ==============================================================================
@@ -884,7 +965,7 @@ class NetBackupView(BaseModuleView):
         if self.app.dry_run.get():
             self.log("[DRY-RUN] Ejecutaría: ipconfig /flushdns")
             return
-        self.app.runner.run("NetBackup: Limpiando caché DNS...", lambda _c: run_hidden(["ipconfig", "/flushdns"]).stdout, lambda r, e: self.log(str(r or e)))
+        self.app.runner.run("NetBackup: Limpiando caché DNS...", lambda _c: run_hidden(["ipconfig", "/flushdns"], encoding=get_oem_encoding()).stdout, lambda r, e: self.log(str(r or e)))
 
     def apply_dns(self):
         iface, dns1, dns2 = self.iface_var.get().strip(), self.dns1_var.get().strip(), self.dns2_var.get().strip()
@@ -1134,7 +1215,11 @@ class SoporteTIView(BaseModuleView):
                 lines.append("Instala 'psutil' (pip install psutil) para lectura en tiempo real.")
             return "\n".join(lines)
 
-        self.app.runner.run("Soporte TI: Leyendo monitor...", _work, lambda r, e: self.log(str(r or e)))
+        def _done(r, e):
+            self.log_section("Monitor CPU / RAM")
+            self.log(str(r or e))
+
+        self.app.runner.run("Soporte TI: Leyendo monitor...", _work, _done)
 
     def export_csv(self):
         path = filedialog.asksaveasfilename(defaultextension=".csv", initialfile=f"inventario_{platform.node()}.csv", filetypes=[("CSV", "*.csv")])
@@ -1160,24 +1245,40 @@ class SoporteTIView(BaseModuleView):
         self.log(f"Inventario CSV guardado: {path}")
 
     def list_printers(self):
+        def _done(r, e):
+            self.log_section("Impresoras instaladas")
+            self.log(str(r or e) or "No se detectaron impresoras.")
+
         self.app.runner.run(
             "Soporte TI: Impresoras...",
             lambda _c: run_powershell("Get-Printer | Select-Object Name, DriverName, PortName, PrinterStatus | Format-Table -AutoSize").stdout.strip(),
-            lambda r, e: self.log(str(r or e) or "No se detectaron impresoras."),
+            _done,
         )
 
     def ping_test(self):
+        def _done(r, e):
+            self.log_section("Ping 8.8.8.8")
+            self.log(str(r or e))
+
         self.app.runner.run(
             "Soporte TI: Ping 8.8.8.8...",
-            lambda _c: run_hidden(["ping", "-n", "4", "8.8.8.8"], timeout=30).stdout.strip(),
-            lambda r, e: self.log(str(r or e)),
+            lambda _c: run_hidden(["ping", "-n", "4", "8.8.8.8"], timeout=30, encoding=get_oem_encoding()).stdout.strip(),
+            _done,
         )
 
     def winget_check(self):
+        def _done(r, e):
+            self.log_section("Winget Upgrade")
+            self.log(str(r or e))
+
         self.app.runner.run(
             "Soporte TI: Buscando actualizaciones Winget...",
-            lambda _c: run_hidden(["winget", "upgrade", "--accept-source-agreements"], timeout=90).stdout.strip(),
-            lambda r, e: self.log(str(r or e)),
+            lambda _c: (
+                (lambda cp: (cp.stdout or cp.stderr or "").strip())(
+                    run_hidden(["winget", "upgrade", "--accept-source-agreements"], timeout=90)
+                )
+            ),
+            _done,
         )
 
     def _folder_size_mb(self, path: str, cancel_ev) -> float:
@@ -1209,13 +1310,22 @@ class SoporteTIView(BaseModuleView):
                     out.append(f"{tgt}: {mb:.1f} MB")
             return out
 
+        def _done(res, err):
+            self.log_section("Tamaño AppData y Descargas")
+            if err:
+                self.log(f"ERROR: {err}")
+            else:
+                for x in (res or []):
+                    self.log(x)
+
         self.app.runner.run(
             "Soporte TI: Midiendo AppData y Descargas...",
             _work,
-            lambda res, err: [self.log(x) for x in (res or [])] if not err else self.log(f"ERROR: {err}"),
+            _done,
         )
 
     def audit_system_health(self):
+        self.log_section("Uptime, OS, Defender y Firewall")
         if os.name == "nt":
             try:
                 tick_ms = ctypes.windll.kernel32.GetTickCount64()
@@ -1478,6 +1588,82 @@ class IntegridadOSView(BaseModuleView):
 # ==============================================================================
 # MAIN SHELL APPLICATION
 # ==============================================================================
+# ==============================================================================
+# MODULE 8: DRIVERS (INVENTORY, ERRORS, PNPUTIL EXPORT)
+# ==============================================================================
+class DriversView(BaseModuleView):
+    module_key = "drivers"
+    badge_code = "DV"
+    title_es = "Drivers y Dispositivos"
+    title_en = "Drivers & Devices"
+    desc_es = "Inventario de controladores firmados, detección de fallos PnP y exportación de respaldo con pnputil."
+    desc_en = "Signed driver inventory, PnP error detection, and driver backup export via pnputil."
+
+    def build_controls(self):
+        row = ctk.CTkFrame(self.controls, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=12)
+
+        ctk.CTkButton(row, text="Inventario drivers", fg_color=self.accent, text_color="#020617", hover_color="#0891b2", command=self.list_drivers).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(row, text="Dispositivos con error", fg_color=THEME["danger"], hover_color="#dc2626", command=self.list_errors).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(row, text="Paquetes OEM (pnputil)", fg_color="#1d4ed8", hover_color="#1e40af", command=self.enum_packages).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(row, text="Exportar respaldo drivers", fg_color="#0f766e", hover_color="#0d9488", command=self.export_drivers).pack(side="left")
+
+    def list_drivers(self):
+        def _done(r, e):
+            self.log_section("Inventario de Drivers Firmados")
+            self.log(str(r or e))
+
+        self.app.runner.run(
+            "Drivers: Consultando inventario...",
+            lambda _c: run_powershell(
+                "Get-CimInstance Win32_PnPSignedDriver | Where-Object {$_.DeviceName} | "
+                "Select-Object -First 80 DeviceName, DriverVersion, DriverDate, Manufacturer | Format-Table -AutoSize"
+            ).stdout.strip(),
+            _done,
+        )
+
+    def list_errors(self):
+        def _done(r, e):
+            self.log_section("Dispositivos con Error PnP")
+            self.log(str(r or e) or "Sin dispositivos con error detectados.")
+
+        self.app.runner.run(
+            "Drivers: Buscando errores PnP...",
+            lambda _c: run_powershell(
+                "Get-CimInstance Win32_PnPEntity | Where-Object {$_.ConfigManagerErrorCode -ne 0} | "
+                "Select-Object Name, Status, ConfigManagerErrorCode, PNPDeviceID | Format-Table -AutoSize"
+            ).stdout.strip(),
+            _done,
+        )
+
+    def enum_packages(self):
+        def _done(r, e):
+            self.log_section("Paquetes OEM (pnputil /enum-drivers)")
+            self.log(str(r or e))
+
+        self.app.runner.run(
+            "Drivers: Enumerando paquetes OEM...",
+            lambda _c: run_hidden(["pnputil", "/enum-drivers"], timeout=60, encoding=get_oem_encoding()).stdout.strip(),
+            _done,
+        )
+
+    def export_drivers(self):
+        dest = filedialog.askdirectory(title="Selecciona carpeta para respaldar drivers")
+        if not dest:
+            return
+        if not self.confirm_action(f'pnputil /export-driver * "{dest}"'):
+            return
+        if not is_admin():
+            self.log("Exportar drivers requiere privilegios de Administrador.")
+            return
+        self.log_section(f"Exportando Drivers a {dest}")
+        self.app.runner.stream_cmd(
+            "Exportar drivers",
+            ["pnputil", "/export-driver", "*", dest],
+            self.log,
+        )
+
+
 NAV_ITEMS = [
     ("dashboard", DashboardView, "nav.dashboard", "nav.dashboard_tip"),
     ("appvault", AppVaultView, "nav.appvault", "nav.appvault_tip"),
@@ -1487,6 +1673,7 @@ NAV_ITEMS = [
     ("soporteti", SoporteTIView, "nav.soporteti", "nav.soporteti_tip"),
     ("winoptimizer", WinOptimizerView, "nav.winoptimizer", "nav.winoptimizer_tip"),
     ("integridad", IntegridadOSView, "nav.integridad", "nav.integridad_tip"),
+    ("drivers", DriversView, "nav.drivers", "nav.drivers_tip"),
 ]
 
 
@@ -1526,6 +1713,7 @@ class LabToolsWindApp(ctk.CTk):
 
         self.set_language("ES")
         self.select_view("dashboard")
+        self.after(1500, self._check_updates_async)
 
     def _build_topbar(self):
         top = ctk.CTkFrame(self, height=48, corner_radius=0, fg_color=THEME["bg_sidebar"])
@@ -1681,6 +1869,97 @@ class LabToolsWindApp(ctk.CTk):
             self.btn_uac.configure(text=t("shell.uac_btn", lang))
         for view in self.views.values():
             view.set_language(lang)
+
+
+    def _check_updates_async(self):
+        def _worker():
+            res = check_github_update(APP_VERSION)
+            if res is not None:
+                latest_tag, html_url, exe_url, exe_name = res
+                self.after(0, lambda: self._notify_update(latest_tag, html_url, exe_url, exe_name))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _notify_update(self, latest_tag: str, html_url: str, exe_url: str, exe_name: str):
+        es = (self.lang == "ES")
+        win = ctk.CTkToplevel(self)
+        win.title("Actualización disponible" if es else "Update available")
+        win.geometry("460x220")
+        win.resizable(False, False)
+        win.configure(fg_color=THEME["bg_sidebar"])
+        win.grab_set()
+
+        msg = (
+            f"Hay una nueva versión de {APP_NAME}: {latest_tag}\n"
+            f"Versión instalada: v{APP_VERSION}"
+            if es else
+            f"A new version of {APP_NAME} is available: {latest_tag}\n"
+            f"Installed version: v{APP_VERSION}"
+        )
+        ctk.CTkLabel(win, text=msg, font=ctk.CTkFont(size=13, weight="bold"), text_color=THEME["text_main"], justify="center").pack(pady=(22, 8), padx=16)
+
+        status_lbl = ctk.CTkLabel(win, text="", font=ctk.CTkFont(size=11), text_color=THEME["text_muted"])
+        status_lbl.pack(pady=(0, 8))
+
+        btn_row = ctk.CTkFrame(win, fg_color="transparent")
+        btn_row.pack(pady=(4, 16))
+
+        def _download_here():
+            if not exe_url:
+                webbrowser.open(html_url)
+                return
+            dest_name = exe_name or f"{APP_NAME}_{latest_tag}.exe"
+            dest_path = Path.home() / "Downloads" / dest_name
+            btn_dl.configure(state="disabled")
+            status_lbl.configure(text=("Descargando..." if es else "Downloading..."), text_color=THEME["accent"])
+
+            def _dl_worker():
+                try:
+                    urllib.request.urlretrieve(exe_url, str(dest_path))
+                    def _ok():
+                        status_lbl.configure(
+                            text=(f"Guardado en Descargas: {dest_name}" if es else f"Saved to Downloads: {dest_name}"),
+                            text_color=THEME["success"],
+                        )
+                        btn_dl.configure(
+                            state="normal",
+                            text=("Abrir Descargas" if es else "Open Downloads"),
+                            command=lambda: os.startfile(str(dest_path.parent)) if os.name == "nt" else webbrowser.open(str(dest_path.parent)),
+                        )
+                    self.after(0, _ok)
+                except Exception as exc:
+                    self.after(0, lambda: (
+                        status_lbl.configure(text=f"Error: {exc}", text_color=THEME["danger"]),
+                        btn_dl.configure(state="normal"),
+                    ))
+
+            threading.Thread(target=_dl_worker, daemon=True).start()
+
+        btn_dl = ctk.CTkButton(
+            btn_row,
+            text=("Descargar aquí (.exe)" if es else "Download here (.exe)"),
+            fg_color=THEME["accent_blue"],
+            hover_color="#1d4ed8",
+            command=_download_here,
+        )
+        btn_dl.pack(side="left", padx=6)
+
+        ctk.CTkButton(
+            btn_row,
+            text=("Abrir GitHub" if es else "Open GitHub"),
+            fg_color="#334155",
+            hover_color="#475569",
+            command=lambda: webbrowser.open(html_url),
+        ).pack(side="left", padx=6)
+
+        ctk.CTkButton(
+            btn_row,
+            text=("Cerrar" if es else "Close"),
+            width=76,
+            fg_color="#1e293b",
+            hover_color="#334155",
+            command=win.destroy,
+        ).pack(side="left", padx=6)
 
 
 if __name__ == "__main__":
