@@ -1,11 +1,27 @@
 # Changelog
 
-## [2.1.0] - 2026-12-28
+Todos los cambios notables de **LabToolsWind** se documentan en este archivo.
+
+## [2.1.1] - 2026-12-29
+
 ### Agregado
-- **Integración unificada** en un solo archivo modular (`LabToolsWind.py`) con interfaz oscura estilo Windows 11 (`customtkinter`), soporte bilingüe **ES / EN** y **Modo Simulación (Dry-Run)** global.
-- **Inicio (Dashboard):** Diagnóstico rápido en 1 clic (Host, CPU, RAM, Unidades, IP/DNS) y exportación de **Reporte TXT** y **Reporte HTML** de toda la sesión.
-- **Integridad OS (nuevo módulo):** Ejecución con salida en tiempo real de `DISM /CheckHealth`, `DISM /RestoreHealth`, `SFC /scannow` y `CHKDSK C: /scan`.
-- **NetBackup y Red:** Se añadieron **Diagnóstico DNS y latencia**, **Reiniciar cola de impresión (Spooler)**, **Reset IP Stack (`netsh int ip reset`)** y **Reset Winsock (`netsh winsock reset`)**.
-- **Soporte TI e Inventario:** Se añadieron **Auditoría de tamaño de AppData y Descargas** y **Uptime real, OS, Defender y Firewall**.
-- **WinOptimizer:** Se añadieron **Limpiar caché de Windows Update (`SoftwareDistribution`)**, **Reconstruir caché de iconos**, **Limpiar logs CBS / WER**, **Auditoría de inicio (Registro `Run` + carpetas Startup)**, **Listar planes de energía**, **Activar Alto Rendimiento** y **Lectura BCD**.
-- **Cancelación en vivo:** El botón **Cancelar** ahora termina subprocesos activos en tiempo real.
+- Nuevo módulo **Drivers** en la barra lateral (`DriversView`):
+  - Inventario de controladores firmados (`Win32_PnPSignedDriver`).
+  - Detección de dispositivos con error PnP (`ConfigManagerErrorCode != 0`).
+  - Listado de paquetes OEM con `pnputil /enum-drivers`.
+  - Exportación de respaldo de drivers con `pnputil /export-driver * <carpeta>` (respetando modo **Dry-Run** y validación de Administrador).
+- Helpers `get_oem_encoding()` y `_decode_cmd_bytes()` para decodificar correctamente salidas en español de comandos heredados de Windows.
+
+### Corregido
+- Codificación OEM (`GetOEMCP()` / respaldo `cp850`) aplicada en `ping`, `ipconfig` e `ipconfig /flushdns` para eliminar caracteres corruptos (``) en el registro.
+- Mantiene decodificación UTF-8 en `winget` y PowerShell.
+
+### Mejorado
+- Salidas de **Soporte TI** y **Drivers** mejor organizadas con separadores `log_section()`.
+- Avisador de actualizaciones de GitHub con descarga directa del `.exe` hacia la carpeta `Descargas`.
+
+## [2.1.0]
+
+### Destacado
+- Consolidación de módulos en arquitectura modular de un solo archivo (`customtkinter`, tema oscuro estilo Windows 11, ES/EN y modo simulación **Dry-Run**).
+- Integración de **Inicio**, **AppVault**, **DiskRescue**, **NetBackup**, **Organizador**, **Soporte TI**, **WinOptimizer** e **Integridad OS**.
